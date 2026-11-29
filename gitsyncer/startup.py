@@ -16,6 +16,8 @@ from .cli import Error, ensure_ready, git, load, pull_one, registered_path, remo
 
 START = '# >>> gitsyncer startup >>>'
 END = '# <<< gitsyncer startup <<<'
+CREATED = '# This file was created by gitsyncer setup.'
+DESKTOP_MARKER = 'X-Gitsyncer-Startup=true'
 
 
 def desktop_session():
@@ -46,24 +48,83 @@ def replace_text(path, original, updated):
             temporary.unlink(missing_ok=True)
 
 
-def install_hook(path, hook):
-    original = path.read_text() if path.exists() else ''
+def update_hook(path, hook=None, *, markers=(START, END)):
+    start_marker, end_marker = markers
+    exists = path.exists()
+    original = ''
+    if exists:
+        with path.open(newline='') as stream:
+            original = stream.read()
     lines = original.splitlines(keepends=True)
-    starts = [i for i, line in enumerate(lines) if line.rstrip('\n') == START]
-    ends = [i for i, line in enumerate(lines) if line.rstrip('\n') == END]
-    block = f'{START}\n{hook}\n{END}\n'
+    starts = [i for i, line in enumerate(lines) if line.rstrip('\r\n') == start_marker]
+    ends = [i for i, line in enumerate(lines) if line.rstrip('\r\n') == end_marker]
     if not starts and not ends:
+        if hook is None:
+            return
+        owner = '' if exists or path.is_symlink() else CREATED + '\n'
+        block = f'{start_marker}\n{owner}{hook}\n{end_marker}\n'
         updated = original + ('\n' if original and not original.endswith('\n') else '') + block
     elif len(starts) == len(ends) == 1 and starts[0] < ends[0]:
-        updated = ''.join(lines[:starts[0]]) + block + ''.join(lines[ends[0] + 1:])
+        start, end = starts[0], ends[0]
+        created = start + 1 < end and lines[start + 1].rstrip('\r\n') == CREATED
+        block = ''
+        if hook is not None:
+            owner = CREATED + '\n' if created else ''
+            block = f'{start_marker}\n{owner}{hook}\n{end_marker}\n'
+        updated = ''.join(lines[:start]) + block + ''.join(lines[end + 1:])
+        if hook is None and created and not updated and not path.is_symlink():
+            path.unlink(missing_ok=True)
+            return
     else:
-        raise Error(f'Invalid gitsyncer startup markers in {path}')
+        raise Error(f'Invalid gitsyncer hook markers in {path}')
     replace_text(path, original, updated)
+
+
+def desktop_entry(config):
+    return config / 'autostart/gitsyncer.desktop'
+
+
+def bash_login_paths(home):
+    return [home / name for name in ('.bash_profile', '.bash_login', '.profile')]
+
+
+def disable_setup():
+    home = Path.home()
+    config = Path(os.environ.get('XDG_CONFIG_HOME') or home / '.config')
+    zdotdir = Path(os.environ.get('ZDOTDIR') or home).expanduser()
+    desktop_paths = dict.fromkeys([desktop_entry(config), desktop_entry(home / '.config')])
+    shell_paths = dict.fromkeys([home / '.bashrc', *bash_login_paths(home),
+                                 zdotdir / '.zshrc', home / '.zshrc'])
+    failures = []
+    for path in desktop_paths:
+        try:
+            if path.exists() and DESKTOP_MARKER in path.read_text().splitlines():
+                path.unlink(missing_ok=True)
+        except (OSError, UnicodeError) as exc:
+            failures.append(f'{path}: {exc}')
+    for path in shell_paths:
+        try:
+            update_hook(path)
+        except (Error, OSError, UnicodeError) as exc:
+            failures.append(str(exc))
+    if failures:
+        raise Error('Could not fully disable startup checks:\n' + '\n'.join(failures))
+    print('Gitsyncer startup checks are disabled.')
 
 
 def desktop_arg(value):
     quoted = ''.join('\\' + char if char in '\\"$`' else char for char in value)
     return ('"' + quoted + '"').replace('\\', '\\\\').replace('%', '%%')
+
+
+def current_shell():
+    try:
+        parent_shell = Path(os.readlink(f'/proc/{os.getppid()}/exe')).name
+    except OSError:
+        parent_shell = ''
+    if parent_shell in ('bash', 'zsh'):
+        return parent_shell
+    return Path(os.environ.get('SHELL', '')).name
 
 
 def setup():
@@ -78,26 +139,19 @@ def setup():
         if not (shutil.which('zenity') or shutil.which('notify-send')):
             raise Error('Desktop startup requires zenity or notify-send.')
         config = Path(os.environ.get('XDG_CONFIG_HOME') or home / '.config')
-        path = config / 'autostart/gitsyncer.desktop'
+        path = desktop_entry(config)
         original = path.read_text() if path.exists() else ''
-        marker = 'X-Gitsyncer-Startup=true'
-        if path.exists() and marker not in original.splitlines():
+        if path.exists() and DESKTOP_MARKER not in original.splitlines():
             raise Error(f'Existing unrelated desktop entry: {path}')
         exec_line = ' '.join(map(desktop_arg, [*command, 'desktop']))
         replace_text(path, original, '[Desktop Entry]\nType=Application\n'
-                     f'Name=Gitsyncer updates\nExec={exec_line}\nTerminal=false\n{marker}\n')
+                     f'Name=Gitsyncer updates\nExec={exec_line}\nTerminal=false\n{DESKTOP_MARKER}\n')
         print('Gitsyncer will check for updates at the next desktop login.')
         return
 
-    shell = Path(os.environ.get('SHELL', '')).name
-    try:
-        parent_shell = Path(os.readlink(f'/proc/{os.getppid()}/exe')).name
-    except OSError:
-        parent_shell = ''
-    if parent_shell in ('bash', 'zsh'):
-        shell = parent_shell
+    shell = current_shell()
     if shell == 'bash':
-        login_paths = [home / name for name in ('.bash_profile', '.bash_login', '.profile')]
+        login_paths = bash_login_paths(home)
         paths = [home / '.bashrc', next((p for p in login_paths if p.exists()), login_paths[-1])]
     elif shell == 'zsh':
         paths = [Path(os.environ.get('ZDOTDIR') or home).expanduser() / '.zshrc']
@@ -112,7 +166,7 @@ def setup():
             '  fi ;;\n'
             'esac')
     for path in paths:
-        install_hook(path, hook)
+        update_hook(path, hook)
     print('Gitsyncer will check for updates in new interactive terminal sessions.')
 
 

@@ -2,7 +2,8 @@
 _gitsyncer() {
     local -a commands repos
     commands=(
-      'setup:Configure startup update notices'
+      'autostart:Enable or disable automatic startup checks'
+      'exitcheck:Enable or disable exit reminders for local Git work'
       'check:Fetch and list repositories that need pull or push'
       'status:List repositories and manage registrations'
       'add:Register a repository path'
@@ -15,6 +16,7 @@ _gitsyncer() {
         return
     fi
     case "$words[2]" in
+      autostart|exitcheck) (( CURRENT == 3 )) && compadd -- on off ;;
       add) _directories ;;
       pull|push)
         repos=(all "${(@f)$("$words[1]" _names 2>/dev/null)}")

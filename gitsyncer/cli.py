@@ -190,8 +190,11 @@ def print_table(rows):
 
 
 def status(interactive=True):
+    from .exitcheck import enabled as exitcheck_enabled
+
     while True:
         data = load()
+        print(f'Exit check: {"on" if exitcheck_enabled() else "off"}')
         rows = [('NAME', 'BRANCH', 'STATE', 'AHEAD/BEHIND (local refs)', 'PATH')]
         for name in sorted(data):
             try:
@@ -396,7 +399,10 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog='gitsyncer', description='Manage and synchronize multiple Git repositories from your terminal.')
     parser.add_argument('--version', action='version', version='gitsyncer 0.1.0')
     sub = parser.add_subparsers(dest='command', required=True)
-    sub.add_parser('setup', help='Configure update notices at login or terminal startup')
+    p = sub.add_parser('autostart', help='Enable or disable automatic startup checks')
+    p.add_argument('mode', choices=['on', 'off'])
+    p = sub.add_parser('exitcheck', help='Enable or disable exit reminders for local Git work')
+    p.add_argument('mode', choices=['on', 'off'])
     sub.add_parser('check', help='Fetch and list repositories that need pull or push')
     p = sub.add_parser('status', help='List repositories and open the registration menu')
     p.add_argument('--no-interactive', action='store_true')
@@ -412,8 +418,19 @@ def main(argv=None):
     try:
         if args.command == '_names':
             print('\n'.join(sorted(load()))); return 0
+        if args.command == 'exitcheck':
+            from .exitcheck import disable, enable
+            if args.mode == 'on':
+                enable()
+            else:
+                disable()
+            return 0
+        if args.command == 'autostart' and args.mode == 'off':
+            from .startup import disable_setup
+            disable_setup()
+            return 0
         if not shutil.which('git'): raise Error('Git is not installed.')
-        if args.command == 'setup':
+        if args.command == 'autostart':
             from .startup import setup
             setup()
         elif args.command == 'check': return check_updates()

@@ -2,7 +2,9 @@ _gitsyncer_complete() {
     local cur="${COMP_WORDS[COMP_CWORD]}" cmd="${COMP_WORDS[1]}" value expanded
     COMPREPLY=()
     if [[ $COMP_CWORD -eq 1 ]]; then
-        COMPREPLY=( $(compgen -W 'setup check status add remove pull push --help --version' -- "$cur") )
+        COMPREPLY=( $(compgen -W 'autostart exitcheck check status add remove pull push --help --version' -- "$cur") )
+    elif [[ ( "$cmd" == autostart || "$cmd" == exitcheck ) && $COMP_CWORD -eq 2 ]]; then
+        COMPREPLY=( $(compgen -W 'on off' -- "$cur") )
     elif [[ "$cmd" == add || ( "$cmd" == status && "${COMP_WORDS[2]}" == add && $COMP_CWORD -eq 3 ) ]]; then
         compopt -o filenames
         expanded="$cur"
