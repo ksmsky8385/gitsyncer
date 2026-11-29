@@ -240,6 +240,38 @@ def destination(path, branch):
     return remotes[0], 'refs/heads/' + branch
 
 
+def remote_tip(path, state, refresh=False):
+    remote, ref = destination(path, state['branch'])
+    env = dict(os.environ, GIT_TERMINAL_PROMPT='0', GCM_INTERACTIVE='never',
+               GIT_ASKPASS='', SSH_ASKPASS_REQUIRE='never')
+    if not (env.get('GIT_SSH_COMMAND') or env.get('GIT_SSH')
+            or git(path, 'config', '--get', 'core.sshCommand', check=False).stdout.strip()):
+        env['GIT_SSH_COMMAND'] = 'ssh -o BatchMode=yes'
+
+    def remote_git(*args):
+        return subprocess.run(['git', '-C', str(path), *args], env=env,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, text=True, timeout=60 if refresh else 8)
+
+    listing = remote_git('ls-remote', '--exit-code', '--refs', '--', remote, ref)
+    if listing.returncode == 2:
+        return None
+    if listing.returncode:
+        raise Error('Could not read the remote branch. Check connectivity and Git credentials.')
+    for line in listing.stdout.splitlines():
+        oid, separator, remote_ref = line.partition('\t')
+        if separator and remote_ref == ref:
+            break
+    else:
+        raise Error('The remote did not report the expected branch.')
+    if refresh or git(path, 'cat-file', '-e', f'{oid}^{{commit}}', check=False).returncode:
+        fetch = remote_git('fetch', '--no-write-fetch-head', '--no-tags',
+                           '--no-recurse-submodules', '--', remote, ref)
+        if fetch.returncode:
+            raise Error('Could not fetch the remote branch.')
+    return oid
+
+
 def pull_one(path):
     state = ensure_ready(path)
     if state['dirty']:
@@ -300,10 +332,62 @@ def synchronize(command, target):
     return 1 if failures else 0
 
 
+def check_updates():
+    repos = load()
+    if not repos:
+        print('No repositories registered.')
+        return 0
+    rows = [('Repository', 'Action')]
+    failed = False
+    for name, value in sorted(repos.items()):
+        try:
+            path = registered_path(value)
+            state = ensure_ready(path)
+            tip = remote_tip(path, state, refresh=True)
+            head = git(path, 'rev-parse', '--verify', 'HEAD', check=False)
+            if tip is None:
+                if state['dirty'] or head.returncode == 0:
+                    action = 'Commit and publish branch' if state['dirty'] else 'Push new branch'
+                    rows.append((name, action))
+                continue
+
+            if head.returncode:
+                rows.append((name, 'Review required (local branch has no commits)'))
+                continue
+            counts = git(path, 'rev-list', '--left-right', '--count', f'{head.stdout.strip()}...{tip}')
+            ahead, behind = map(int, counts.stdout.split())
+            if ahead and behind:
+                action = f'Reconcile diverged history ({ahead} ahead, {behind} behind)'
+            elif behind:
+                action = f'Pull ({behind} behind)'
+                if state['dirty']:
+                    action += ' after resolving local changes'
+            elif ahead or state['dirty']:
+                action = 'Commit and push' if state['dirty'] else 'Push'
+                if ahead:
+                    action += f' ({ahead} ahead)'
+            else:
+                continue
+            rows.append((name, action))
+        except subprocess.TimeoutExpired:
+            rows.append((name, 'Check failed (remote timed out)'))
+            failed = True
+        except (Error, OSError) as exc:
+            rows.append((name, f'Check failed ({exc})'))
+            failed = True
+    if len(rows) > 1:
+        print_table(rows)
+    else:
+        print('All registered repositories are up to date.')
+    return int(failed)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='gitsyncer', description='Manage and synchronize multiple Git repositories from your terminal.')
     parser.add_argument('--version', action='version', version='gitsyncer 0.1.0')
     sub = parser.add_subparsers(dest='command', required=True)
+    sub.add_parser('setup', help='Configure update notices at login or terminal startup')
+    sub.add_parser('check', help='Fetch and list repositories that need pull or push')
     p = sub.add_parser('status', help='List repositories and open the registration menu')
     p.add_argument('--no-interactive', action='store_true')
     p.add_argument('action', nargs='?', choices=['add', 'remove'])
@@ -319,7 +403,11 @@ def main(argv=None):
         if args.command == '_names':
             print('\n'.join(sorted(load()))); return 0
         if not shutil.which('git'): raise Error('Git is not installed.')
-        if args.command == 'add': add(args.path)
+        if args.command == 'setup':
+            from .startup import setup
+            setup()
+        elif args.command == 'check': return check_updates()
+        elif args.command == 'add': add(args.path)
         elif args.command == 'remove': remove(args.name)
         elif args.command == 'status':
             if args.action == 'add': add(args.value)

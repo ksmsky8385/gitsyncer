@@ -2,6 +2,8 @@
 _gitsyncer() {
     local -a commands repos
     commands=(
+      'setup:Configure startup update notices'
+      'check:Fetch and list repositories that need pull or push'
       'status:List repositories and manage registrations'
       'add:Register a repository path'
       'remove:Remove a repository registration'

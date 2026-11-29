@@ -29,6 +29,8 @@ sh install.sh --no-shell-setup
 ## 사용법
 
 ```sh
+gitsyncer setup                     # 현재 환경의 시작 알림 설정
+gitsyncer check                     # 원격 확인 후 pull·push가 필요한 저장소 목록
 gitsyncer status                    # 저장소 목록과 등록·삭제 메뉴
 gitsyncer status --no-interactive   # 목록 출력 후 종료
 gitsyncer add ~/workspace/project  # 경로 등록
@@ -44,6 +46,17 @@ gitsyncer push project             # 특정 저장소 commit·push
 한글 별칭도 동일하게 사용할 수 있습니다. 예: `깃싱커 push all`.
 
 `status`의 대화형 메뉴에서 `a`는 등록, `d`는 등록 삭제, `r`은 새로고침, Enter 또는 `q`는 종료입니다. 터미널이 아닌 환경에서는 목록만 출력하고 종료합니다.
+
+`check`는 각 저장소의 현재 브랜치에 대응하는 원격 브랜치를 확인하고, 원격 브랜치가 있으면 fetch한 뒤 필요한 작업을 표시합니다. 로컬 변경을 먼저 정리해야 하는 저장소, 양쪽에 커밋이 생긴 저장소, 원격 확인에 실패한 저장소도 표시합니다. 실제 pull·commit·push는 각 명령으로 실행합니다.
+
+### 시작 알림
+
+알림을 사용할 기기에서 `gitsyncer setup`을 한 번 실행하세요. 다시 실행하면 기존 설정을 갱신합니다.
+
+- Ubuntu 데스크톱에서는 GUI 터미널에서 설정하세요. Xorg와 Wayland 모두 다음 데스크톱 로그인 때 백그라운드에서 한 번 검사하고, `notify-send`로 알립니다. 이 명령은 Ubuntu의 `libnotify-bin` 패키지에 포함됩니다.
+- WSL과 Termux에서는 Bash 또는 Zsh에서 설정하세요. 이후 새 대화형 터미널 세션에서 프롬프트를 기다리게 하지 않고 한 번 검사합니다. 하위 셸이나 시작 파일을 다시 읽을 때는 중복 실행을 건너뜁니다. WSLg가 활성화돼 있어도 터미널에 안내합니다.
+
+작업 트리가 깨끗하고 현재 브랜치를 fast-forward할 수 있는 저장소가 있을 때만 목록을 표시합니다. 검사 중 필요한 커밋을 fetch할 수 있으며, 실제 pull은 사용자가 실행합니다.
 
 ## 자동완성과 저장소 등록
 
