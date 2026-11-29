@@ -58,9 +58,12 @@ def save(data):
             os.unlink(temporary)
 
 
-def git(path, *args, check=True, live=False):
-    environment = dict(os.environ, LC_ALL='C', LANG='C', LANGUAGE='C')
+def git(path, *args, check=True, live=False, noninteractive=False):
+    base_env = noninteractive_git_env(path) if noninteractive else os.environ
+    environment = dict(base_env, LC_ALL='C', LANG='C', LANGUAGE='C')
     result = subprocess.run(['git', '-C', str(path), *args], text=True, env=environment,
+                            stdin=subprocess.DEVNULL if noninteractive else None,
+                            timeout=60 if noninteractive else None,
                             stdout=None if live else subprocess.PIPE,
                             stderr=None if live else subprocess.PIPE)
     if check and result.returncode:
@@ -240,13 +243,18 @@ def destination(path, branch):
     return remotes[0], 'refs/heads/' + branch
 
 
-def remote_tip(path, state, refresh=False):
-    remote, ref = destination(path, state['branch'])
+def noninteractive_git_env(path):
     env = dict(os.environ, GIT_TERMINAL_PROMPT='0', GCM_INTERACTIVE='never',
                GIT_ASKPASS='', SSH_ASKPASS_REQUIRE='never')
     if not (env.get('GIT_SSH_COMMAND') or env.get('GIT_SSH')
             or git(path, 'config', '--get', 'core.sshCommand', check=False).stdout.strip()):
         env['GIT_SSH_COMMAND'] = 'ssh -o BatchMode=yes'
+    return env
+
+
+def remote_tip(path, state, refresh=False):
+    remote, ref = destination(path, state['branch'])
+    env = noninteractive_git_env(path)
 
     def remote_git(*args):
         return subprocess.run(['git', '-C', str(path), *args], env=env,
@@ -272,15 +280,17 @@ def remote_tip(path, state, refresh=False):
     return oid
 
 
-def pull_one(path):
+def pull_one(path, *, noninteractive=False):
     state = ensure_ready(path)
     if state['dirty']:
         raise Error('Pull skipped: local changes exist. Commit or resolve them manually first.')
     remote, ref = destination(path, state['branch'])
-    git(path, 'fetch', '--prune', remote, live=True)
+    git(path, 'fetch', '--prune', remote, live=not noninteractive,
+        noninteractive=noninteractive)
     git(path, '-c', 'pull.rebase=false', '-c', 'rebase.autoStash=false',
         '-c', 'merge.autoStash=false', 'pull', '--ff-only', '--no-rebase',
-        '--no-autostash', remote, ref, live=True)
+        '--no-autostash', remote, ref, live=not noninteractive,
+        noninteractive=noninteractive)
     print('Pull complete')
 
 

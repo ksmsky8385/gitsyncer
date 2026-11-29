@@ -1,4 +1,5 @@
 """Install and run one-shot startup notices."""
+from html import escape
 import os
 from pathlib import Path
 import shlex
@@ -7,8 +8,10 @@ import stat
 import subprocess
 import sys
 import tempfile
+import termios
+import tty
 
-from .cli import Error, ensure_ready, git, load, registered_path, remote_tip
+from .cli import Error, ensure_ready, git, load, pull_one, registered_path, remote_tip
 
 
 START = '# >>> gitsyncer startup >>>'
@@ -72,8 +75,8 @@ def setup():
     )]
     home = Path.home()
     if desktop_session():
-        if not shutil.which('notify-send'):
-            raise Error('Desktop notifications require notify-send.')
+        if not (shutil.which('zenity') or shutil.which('notify-send')):
+            raise Error('Desktop startup requires zenity or notify-send.')
         config = Path(os.environ.get('XDG_CONFIG_HOME') or home / '.config')
         path = config / 'autostart/gitsyncer.desktop'
         original = path.read_text() if path.exists() else ''
@@ -103,9 +106,9 @@ def setup():
 
     invoke = shlex.join([*command, 'terminal'])
     hook = ('case $- in\n'
-            '  *i*) if [ -t 2 ] && [ -z "${GITSYNCER_STARTUP_DONE:-}" ]; then\n'
+            '  *i*) if [ -t 0 ] && [ -t 2 ] && [ -z "${GITSYNCER_STARTUP_DONE:-}" ]; then\n'
             '    export GITSYNCER_STARTUP_DONE=1\n'
-            f'    ( {invoke} </dev/null & )\n'
+            f'    {invoke} || :\n'
             '  fi ;;\n'
             'esac')
     for path in paths:
@@ -124,6 +127,54 @@ def pull_available(path):
     return head != oid and git(path, 'merge-base', '--is-ancestor', head, oid, check=False).returncode == 0
 
 
+def notify(message):
+    try:
+        subprocess.run(['notify-send', '--', 'Gitsyncer', escape(message)], timeout=5,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def confirm_pull(mode, message):
+    if mode == 'desktop':
+        if shutil.which('zenity'):
+            try:
+                dialog = subprocess.run(
+                    ['zenity', '--question', '--title=Gitsyncer',
+                     f'--text={message}\n\nPull all listed repositories?', '--no-markup',
+                     '--ok-label=Pull all', '--cancel-label=Close', '--default-cancel'],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600,
+                )
+                return dialog.returncode == 0
+            except subprocess.TimeoutExpired:
+                return False
+            except OSError:
+                pass
+        notify(message)
+        return False
+
+    print(f'\nGitsyncer: {message}', file=sys.stderr)
+    if not sys.stdin.isatty():
+        return False
+    fd = sys.stdin.fileno()
+    settings = termios.tcgetattr(fd)
+    try:
+        tty.setcbreak(fd)
+        print('Pull all listed repositories? [Enter/y: pull, n/q/Esc: skip] ',
+              end='', file=sys.stderr, flush=True)
+        while True:
+            key = os.read(fd, 1).lower()
+            if key in (b'\n', b'\r', b'y'):
+                return True
+            if key in (b'n', b'q', b'\x1b', b'\x04', b''):
+                return False
+    except KeyboardInterrupt:
+        return False
+    finally:
+        termios.tcsetattr(fd, termios.TCSAFLUSH, settings)
+        print(file=sys.stderr)
+
+
 def run(mode):
     if mode == 'terminal' and desktop_session():
         return
@@ -134,18 +185,33 @@ def run(mode):
     available = []
     for name, value in sorted(repos.items()):
         try:
-            if pull_available(registered_path(value)):
-                available.append(''.join(char if char.isprintable() else '?' for char in name))
+            path = registered_path(value)
+            if pull_available(path):
+                label = ''.join(char if char.isprintable() else '?' for char in name)
+                available.append((path, label))
         except (Error, OSError, subprocess.TimeoutExpired):
             continue
     if not available:
         return
-    message = f'Pull available ({len(available)}): {", ".join(available)}'
-    if mode == 'desktop':
+    labels = ', '.join(label for _, label in available)
+    message = f'Pull available ({len(available)}): {labels}'
+    if not confirm_pull(mode, message):
+        return
+    failures = []
+    desktop = mode == 'desktop'
+    for path, label in available:
         try:
-            subprocess.run(['notify-send', '--', 'Gitsyncer', message], timeout=5,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-    else:
-        print(f'\nGitsyncer: {message}', file=sys.stderr)
+            if not desktop:
+                print(f'\n=== {label} ===', flush=True)
+            pull_one(registered_path(path), noninteractive=desktop)
+        except (Error, OSError, subprocess.TimeoutExpired) as exc:
+            failures.append(label)
+            if not desktop:
+                print(f'Pull failed [{label}]: {exc}', file=sys.stderr)
+        except KeyboardInterrupt:
+            return
+    if desktop:
+        summary = f'Pull completed ({len(available) - len(failures)}/{len(available)}).'
+        if failures:
+            summary += ' Failed: ' + ', '.join(failures)
+        notify(summary)
