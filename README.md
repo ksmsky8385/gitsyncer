@@ -68,9 +68,9 @@ gitsyncer push project             # 특정 저장소 commit·push
 `gitsyncer exitcheck on`을 실행하면 정상 종료 시 로컬 Git 정보로 미전송 커밋과 미커밋 변경을 안내합니다. 원격 조회나 실제 push는 직접 실행하세요. `gitsyncer status`에서 현재 환경의 설정 상태를 볼 수 있습니다.
 
 - Ubuntu GNOME에서는 다음 데스크톱 로그인부터 GNOME의 로그아웃·종료 확인 창에 표시됩니다. Python GObject(`python3-gi`)가 필요합니다.
-- Termux·WSL에서는 현재 Bash 또는 Zsh의 로그인 셸에 적용됩니다. 두 셸 모두에서 사용하려면 각각 켜세요. 안내가 표시된 경우 Enter를 누르면 종료를 마칩니다.
+- Termux·WSL의 새 대화형 Bash 또는 Zsh에서 `exit`를 입력하면 종료 여부를 묻습니다. Enter·y는 종료, n·q·Esc는 같은 셸로 돌아갑니다. 두 셸 모두에서 사용하려면 각각 켜세요. 이전 종료 안내를 사용 중이면 업데이트 후 `gitsyncer exitcheck on`을 다시 실행하세요.
 
-`gitsyncer exitcheck off`는 GUI·Bash·Zsh 종료 설정을 해제합니다. 강제 종료에는 안내가 표시되지 않을 수 있습니다.
+`gitsyncer exitcheck off`는 GUI·Bash·Zsh 종료 설정을 해제합니다. 터미널의 Ctrl+D나 강제 종료에서는 이 확인을 건너뛸 수 있습니다.
 
 ## 자동완성과 저장소 등록
 

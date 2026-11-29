@@ -208,14 +208,17 @@ def confirm_pull(mode, message):
         return False
 
     print(f'\nGitsyncer: {message}', file=sys.stderr)
+    return terminal_confirm('Pull all listed repositories? [Enter/y: pull, n/q/Esc: skip] ')
+
+
+def terminal_confirm(prompt):
     if not sys.stdin.isatty():
         return False
     fd = sys.stdin.fileno()
     settings = termios.tcgetattr(fd)
     try:
         tty.setcbreak(fd)
-        print('Pull all listed repositories? [Enter/y: pull, n/q/Esc: skip] ',
-              end='', file=sys.stderr, flush=True)
+        print(prompt, end='', file=sys.stderr, flush=True)
         while True:
             key = os.read(fd, 1).lower()
             if key in (b'\n', b'\r', b'y'):

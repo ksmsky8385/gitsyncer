@@ -6,7 +6,8 @@ import subprocess
 import sys
 
 from .cli import Error, git, info, load, registered_path
-from .startup import current_shell, desktop_arg, desktop_session, replace_text, update_hook
+from .startup import (bash_login_paths, current_shell, desktop_arg, desktop_session,
+                      replace_text, terminal_confirm, update_hook)
 
 
 MARKERS = ('# >>> gitsyncer exitcheck >>>', '# <<< gitsyncer exitcheck <<<')
@@ -17,7 +18,15 @@ CLIENT = MANAGER + '.ClientPrivate'
 MANAGER_PATH = '/org/gnome/SessionManager'
 
 
-def logout_files():
+def shell_files():
+    home = Path.home()
+    zdotdir = Path(os.environ.get('ZDOTDIR') or home).expanduser()
+    profiles = bash_login_paths(home)
+    profile = next((path for path in profiles if path.exists()), profiles[-1])
+    return {'bash': [home / '.bashrc', profile], 'zsh': [zdotdir / '.zshrc']}
+
+
+def legacy_logout_files():
     home = Path.home()
     zdotdir = Path(os.environ.get('ZDOTDIR') or home).expanduser()
     return {'bash': home / '.bash_logout', 'zsh': zdotdir / '.zlogout'}
@@ -43,15 +52,16 @@ def file_contains(path, marker):
 def enabled():
     if desktop_session():
         return all(file_contains(path, DESKTOP_MARKER) for path in desktop_files())
-    path = logout_files().get(current_shell())
-    return path is not None and all(file_contains(path, marker) for marker in MARKERS)
+    return any(all(file_contains(path, marker) for marker in MARKERS)
+               for path in shell_files().get(current_shell(), []))
 
 
-def command(interpreter, entrypoint):
+def command(interpreter, entrypoint, *args):
     root = str(Path(__file__).resolve().parent.parent)
     code = (f'import sys; sys.path.insert(0, {root!r}); '
-            f'from gitsyncer.exitcheck import {entrypoint}; {entrypoint}()')
-    return [interpreter, '-c', code]
+            f'from gitsyncer.exitcheck import {entrypoint}; '
+            f'raise SystemExit({entrypoint}(*sys.argv[1:]))')
+    return [interpreter, '-c', code, *args]
 
 
 def enable():
@@ -79,19 +89,30 @@ def enable():
         print('Gitsyncer exit checks will run after the next GNOME login.')
         return
 
-    path = logout_files().get(current_shell())
-    if path is None:
-        raise Error('Terminal exit checks support Bash and Zsh login shells.')
-    invoke = shlex.join(command(sys.executable, 'terminal_notice'))
-    hook = ('case $- in\n'
-            f'  *i*) if [ -t 0 ] && [ -t 2 ]; then {invoke} || :; fi ;;\n'
-            'esac')
-    update_hook(path, hook, markers=MARKERS)
-    print(f'Gitsyncer exit checks enabled for {path.name}.')
+    shell = current_shell()
+    paths = shell_files().get(shell)
+    if not paths:
+        raise Error('Terminal exit checks support Bash and Zsh.')
+    for path in paths:
+        invoke = shlex.join(command(sys.executable, 'confirm_terminal_exit', str(path)))
+        hook = ('case $- in\n'
+                '  *i*)\n'
+                '    function exit {\n'
+                '      local _gitsyncer_exit_status=$?\n'
+                f'      if [ -t 0 ] && [ -t 2 ] && ! {invoke}; then return 0; fi\n'
+                '      if [ "$#" -eq 0 ]; then builtin exit "$_gitsyncer_exit_status"; fi\n'
+                '      builtin exit "$@"\n'
+                '    } ;;\n'
+                'esac')
+        update_hook(path, hook, markers=MARKERS)
+    update_hook(legacy_logout_files()[shell], markers=MARKERS)
+    print(f'Gitsyncer exit confirmation enabled for new {shell} sessions.')
 
 
 def disable():
-    shell_paths = [*logout_files().values(), Path.home() / '.zlogout']
+    home = Path.home()
+    shell_paths = [home / '.bashrc', *bash_login_paths(home), *shell_files()['zsh'],
+                   home / '.zshrc', *legacy_logout_files().values(), home / '.zlogout']
     failures = []
     for path in dict.fromkeys(shell_paths):
         try:
@@ -143,6 +164,21 @@ def terminal_notice():
             input('Press Enter to finish exiting. ')
     except (OSError, EOFError, KeyboardInterrupt, subprocess.TimeoutExpired):
         return
+
+
+def confirm_terminal_exit(path):
+    if not all(file_contains(Path(path), marker) for marker in MARKERS):
+        return 0
+    try:
+        result = subprocess.run(command(sys.executable, 'print_pending'), text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5)
+        if result.stdout:
+            print(f'\nGitsyncer exit check (local Git state):\n{result.stdout}', file=sys.stderr)
+    except (OSError, subprocess.TimeoutExpired):
+        print('\nGitsyncer could not finish checking local Git state.', file=sys.stderr)
+    except KeyboardInterrupt:
+        return 1
+    return 0 if terminal_confirm('Exit this shell? [Enter/y: exit, n/q/Esc: stay] ') else 1
 
 
 def listen():
